@@ -1,0 +1,164 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Red de seguridad global: denegar todo por defecto
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidUserState(data) {
+      return data.keys().hasAll(['ownerId', 'completedIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'completedIds', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.completedIds is list
+        && data.completedIds.size() <= 250
+        && (data.completedIds.size() == 0 || (data.completedIds[0] is string && data.completedIds[0].size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSession(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'subtitle',
+          'sourceType',
+          'sourceFileName',
+          'focusSummary',
+          'rawTranscript',
+          'segments',
+          'improvements',
+          'playbookBlocks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'subtitle',
+          'sourceType',
+          'sourceFileName',
+          'focusSummary',
+          'rawTranscript',
+          'segments',
+          'improvements',
+          'playbookBlocks',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.subtitle is string
+        && data.subtitle.size() <= 240
+        && data.sourceType in ['audio', 'notes']
+        && data.sourceFileName is string
+        && data.sourceFileName.size() <= 180
+        && data.focusSummary is string
+        && data.focusSummary.size() <= 600
+        && data.rawTranscript is string
+        && data.rawTranscript.size() <= 80000
+        && data.segments is list
+        && data.segments.size() <= 60
+        && (data.segments.size() == 0 || (
+          data.segments[0] is map
+          && data.segments[0].keys().hasAll(['id', 'topic', 'speaker', 'text'])
+          && data.segments[0].keys().hasOnly(['id', 'topic', 'speaker', 'text', 'quote'])
+          && data.segments[0].id is string && data.segments[0].id.size() <= 128
+          && data.segments[0].topic is string && data.segments[0].topic.size() <= 200
+          && data.segments[0].speaker is string && data.segments[0].speaker.size() <= 100
+          && data.segments[0].text is string && data.segments[0].text.size() <= 10000
+          && (!('quote' in data.segments[0]) || (data.segments[0].quote is string && data.segments[0].quote.size() <= 2000))
+        ))
+        && data.improvements is list
+        && data.improvements.size() <= 40
+        && (data.improvements.size() == 0 || (
+          data.improvements[0] is map
+          && data.improvements[0].keys().hasAll(['id', 'category', 'audioSource', 'title', 'situation', 'action', 'impact'])
+          && data.improvements[0].keys().hasOnly(['id', 'category', 'audioSource', 'title', 'situation', 'action', 'impact'])
+          && data.improvements[0].id is string && data.improvements[0].id.size() <= 128
+          && data.improvements[0].category in ['app', 'presentation', 'landing']
+          && data.improvements[0].audioSource is string && data.improvements[0].audioSource.size() <= 120
+          && data.improvements[0].title is string && data.improvements[0].title.size() <= 200
+          && data.improvements[0].situation is string && data.improvements[0].situation.size() <= 1000
+          && data.improvements[0].action is string && data.improvements[0].action.size() <= 1000
+          && data.improvements[0].impact is string && data.improvements[0].impact.size() <= 1000
+        ))
+        && data.playbookBlocks is list
+        && data.playbookBlocks.size() <= 10
+        && (data.playbookBlocks.size() == 0 || (
+          data.playbookBlocks[0] is map
+          && data.playbookBlocks[0].keys().hasAll(['id', 'title', 'subtitle', 'points'])
+          && data.playbookBlocks[0].keys().hasOnly(['id', 'title', 'subtitle', 'points'])
+          && data.playbookBlocks[0].id is string && data.playbookBlocks[0].id.size() <= 128
+          && data.playbookBlocks[0].title is string && data.playbookBlocks[0].title.size() <= 200
+          && data.playbookBlocks[0].subtitle is string && data.playbookBlocks[0].subtitle.size() <= 300
+          && data.playbookBlocks[0].points is list && data.playbookBlocks[0].points.size() <= 12
+        ))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserState(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserState(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['completedIds', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    match /sessions/{sessionId} {
+      allow get: if isSignedIn() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && isValidSession(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(sessionId)
+        && existing().ownerId == request.auth.uid
+        && isValidSession(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'focusSummary', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isValidId(sessionId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

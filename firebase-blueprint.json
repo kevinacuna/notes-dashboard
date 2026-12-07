@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "UserWorkspaceState": {
+      "title": "UserWorkspaceState",
+      "description": "Estado persistente de mejoras completadas para un usuario autenticado.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID de Firebase Auth del propietario."
+        },
+        "completedIds": {
+          "type": "array",
+          "description": "Lista acotada de IDs de mejoras marcadas como completadas."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de creación (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización (serverTimestamp)."
+        }
+      },
+      "required": ["ownerId", "completedIds", "createdAt", "updatedAt"]
+    },
+    "MeetingSession": {
+      "title": "MeetingSession",
+      "description": "Sesión procesada de audio o notas de reunión con transcripción estructurada, mejoras y bloques estratégicos.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID de Firebase Auth del propietario."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160,
+          "description": "Título descriptivo de la sesión."
+        },
+        "subtitle": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Subtítulo breve de la sesión."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["audio", "notes"],
+          "description": "Origen de entrada: audio subido/grabado o notas de texto."
+        },
+        "sourceFileName": {
+          "type": "string",
+          "maxLength": 180,
+          "description": "Nombre del archivo o etiqueta de entrada."
+        },
+        "focusSummary": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Resumen ejecutivo del enfoque de la sesión."
+        },
+        "rawTranscript": {
+          "type": "string",
+          "maxLength": 80000,
+          "description": "Transcripción o texto base completo."
+        },
+        "segments": {
+          "type": "array",
+          "description": "Bloques temáticos con interviniente, texto y cita."
+        },
+        "improvements": {
+          "type": "array",
+          "description": "Acciones concretas extraídas de la sesión."
+        },
+        "playbookBlocks": {
+          "type": "array",
+          "description": "Bloques de estrategia comercial, guiones o frameworks clave."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de creación (serverTimestamp)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización (serverTimestamp)."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "subtitle",
+        "sourceType",
+        "sourceFileName",
+        "focusSummary",
+        "rawTranscript",
+        "segments",
+        "improvements",
+        "playbookBlocks",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceState" },
+      "description": "Preferencias y checklist de mejoras del usuario."
+    },
+    "/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/MeetingSession" },
+      "description": "Sesiones de audio o notas procesadas y guardadas por el usuario."
+    }
+  }
+}
