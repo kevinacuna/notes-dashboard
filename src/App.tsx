@@ -13,12 +13,14 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Share2,
   Smartphone,
   Square,
   Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { NewSessionPanel } from './components/NewSessionPanel';
+import { ShareWorkspaceModal } from './components/ShareWorkspaceModal';
 import type {
   ImprovementCategory,
   ImprovementItem,
@@ -68,6 +70,7 @@ export default function App() {
   const [audioUrls, setAudioUrls] = useState<Record<string, string>>({});
   const [isLoadingCloud, setIsLoadingCloud] = useState(false);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [completedIds, setCompletedIds] = useState<string[]>([]);
@@ -92,7 +95,10 @@ export default function App() {
     let cancelled = false;
     setIsLoadingCloud(true);
 
-    void Promise.all([loadUserSessions(user.uid), loadUserCompletedIds(user.uid)])
+    void Promise.all([
+      loadUserSessions(user.uid, user.email),
+      loadUserCompletedIds(user.uid),
+    ])
       .then(async ([sessions, cloudCompleted]) => {
         if (cancelled) return;
         setCloudSessions(sessions);
@@ -131,6 +137,16 @@ export default function App() {
     };
   }, [authReady, user]);
 
+  const ownedSessions = useMemo(
+    () => (user ? cloudSessions.filter((s) => s.ownerId === user.uid) : []),
+    [cloudSessions, user],
+  );
+
+  const sharedWithMeSessions = useMemo(
+    () => (user ? cloudSessions.filter((s) => s.ownerId !== user.uid) : []),
+    [cloudSessions, user],
+  );
+
   const allImprovements: ImprovementItem[] = useMemo(
     () => cloudSessions.flatMap((cs) => cs.improvements),
     [cloudSessions],
@@ -146,6 +162,10 @@ export default function App() {
   const currentSession = useMemo(
     () => cloudSessions.find((s) => s.id === activeView) ?? null,
     [cloudSessions, activeView],
+  );
+
+  const isCurrentSessionOwner = Boolean(
+    user && currentSession && currentSession.ownerId === user.uid,
   );
 
   const filteredSegments = useMemo(() => {
@@ -244,6 +264,14 @@ export default function App() {
     setSessionViewMode('structured');
   };
 
+  const handleUpdatedSharing = (updatedMap: Record<string, string[]>) => {
+    setCloudSessions((prev) =>
+      prev.map((s) =>
+        updatedMap[s.id] ? { ...s, sharedWithEmails: updatedMap[s.id] } : s,
+      ),
+    );
+  };
+
   const handleDeleteCloudSession = async (sessionId: string) => {
     try {
       await deleteCloudSession(sessionId);
@@ -316,7 +344,7 @@ export default function App() {
                 Cinco Taps Notes
               </h1>
               <p className="text-xs text-slate-500 truncate hidden sm:block">
-                Transcripción de audios, análisis de reuniones y plan de mejoras
+                Transcripción de audios, análisis de reuniones y espacio compartido
               </p>
             </div>
           </div>
@@ -331,12 +359,23 @@ export default function App() {
               <span>Agregar audio / nota</span>
             </button>
 
+            {ownedSessions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsShareModalOpen(true)}
+                className="whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+              >
+                <Share2 className="w-4 h-4 text-slate-500" />
+                <span className="hidden sm:inline">Compartir</span>
+              </button>
+            )}
+
             {cloudSessions.length > 0 && (
               <>
                 <button
                   type="button"
                   onClick={handleCopyCurrent}
-                  className="hidden sm:inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  className="hidden md:inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   {copiedId === 'current' ? (
                     <>
@@ -354,7 +393,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleCopyAll}
-                  className="hidden md:inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
+                  className="hidden lg:inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-medium rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
                 >
                   {copiedId === 'all' ? (
                     <>
@@ -420,7 +459,7 @@ export default function App() {
             <div>
               <div className="flex items-center justify-between px-2 mb-1.5">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  Audios y notas
+                  Tus audios y notas
                 </p>
                 {user && (
                   <button
@@ -435,7 +474,7 @@ export default function App() {
 
               {!user ? (
                 <div className="px-2 py-2 text-xs text-slate-500 space-y-2">
-                  <p>Conecta tu cuenta para acceder a tus grabaciones y notas privadas.</p>
+                  <p>Conecta tu cuenta para ver tus grabaciones o las compartidas contigo.</p>
                   <button
                     type="button"
                     onClick={() => void handleSignIn()}
@@ -446,13 +485,13 @@ export default function App() {
                 </div>
               ) : isLoadingCloud ? (
                 <p className="px-2 py-2 text-xs text-slate-500">Cargando desde Firebase...</p>
-              ) : cloudSessions.length === 0 ? (
+              ) : ownedSessions.length === 0 ? (
                 <p className="px-2 py-2 text-xs text-slate-500">
-                  No hay sesiones guardadas todavía.
+                  No has subido sesiones propias todavía.
                 </p>
               ) : (
                 <div className="space-y-1">
-                  {cloudSessions.map((session, idx) => {
+                  {ownedSessions.map((session, idx) => {
                     const isActive = activeView === session.id;
                     const matchCount = countsBySession[session.id] ?? session.segments.length;
                     const Icon = session.sourceType === 'audio' ? FileAudio : FileText;
@@ -503,6 +542,63 @@ export default function App() {
               )}
             </div>
 
+            {sharedWithMeSessions.length > 0 && (
+              <div className="pt-3 border-t border-slate-200">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 px-2 mb-1.5">
+                  Compartido contigo
+                </p>
+                <div className="space-y-1">
+                  {sharedWithMeSessions.map((session, idx) => {
+                    const isActive = activeView === session.id;
+                    const matchCount = countsBySession[session.id] ?? session.segments.length;
+                    const Icon = session.sourceType === 'audio' ? FileAudio : FileText;
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveView(session.id);
+                          setSessionViewMode('structured');
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-md text-sm transition-colors flex items-start justify-between gap-2 cursor-pointer ${
+                          isActive
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="flex items-start gap-2 min-w-0">
+                          <Icon
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isActive ? 'text-amber-300' : 'text-slate-400'
+                            }`}
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-medium truncate">
+                              {String(idx + 1).padStart(2, '0')} · {session.title}
+                            </span>
+                            <span
+                              className={`block text-xs truncate ${
+                                isActive ? 'text-slate-300' : 'text-slate-500'
+                              }`}
+                            >
+                              Solo lectura
+                            </span>
+                          </span>
+                        </span>
+                        <span
+                          className={`font-mono text-xs tabular-nums shrink-0 mt-0.5 ${
+                            isActive ? 'text-slate-300' : 'text-slate-400'
+                          }`}
+                        >
+                          {matchCount}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="pt-3 border-t border-slate-200">
               <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 px-2 mb-1.5">
                 Plan accionable
@@ -539,7 +635,7 @@ export default function App() {
           <div className="pt-4 border-t border-slate-200 space-y-2 text-xs text-slate-600">
             <p className="font-semibold text-slate-800">Espacio de trabajo</p>
             <div className="flex justify-between gap-2">
-              <span className="text-slate-500">Sesiones guardadas</span>
+              <span className="text-slate-500">Sesiones visibles</span>
               <span className="font-mono tabular-nums font-medium text-slate-800">
                 {cloudSessions.length}
               </span>
@@ -580,13 +676,12 @@ export default function App() {
                 Espacio privado en Firebase
               </p>
               <h2 className="text-xl font-semibold text-slate-900">
-                Sube audios o notas privadas y organiza cada reunión
+                Sube audios o notas privadas y compártelos con tu equipo
               </h2>
               <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
-                Tus archivos y transcripciones ya no viven en el código fuente. Inicia sesión con
-                Google para subir tus grabaciones (de una en una o varias a la vez), generar la
-                transcripción estructurada por temas e intervinientes, extraer mejoras y guardar
-                todo de forma privada en tu cuenta de Firebase.
+                Tus archivos y transcripciones no viven en el código fuente. Inicia sesión con
+                Google para subir tus grabaciones (una o varias a la vez), generar la transcripción
+                estructurada y compartir el espacio con amigos invitados por correo.
               </p>
               <div className="pt-2">
                 <button
@@ -613,8 +708,8 @@ export default function App() {
               </h2>
               <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
                 Haz clic en el botón de abajo para subir tus archivos de audio (puedes seleccionar
-                varios a la vez), grabar una nota de voz o pegar apuntes. Cada sesión quedará
-                procesada y guardada únicamente en tu Firebase.
+                varios a la vez), grabar una nota de voz o pegar apuntes. Luego podrás invitar a
+                amigos desde el botón Compartir.
               </p>
               <div className="pt-2">
                 <button
@@ -638,6 +733,7 @@ export default function App() {
                         ? 'Audio procesado'
                         : 'Notas procesadas'}{' '}
                       · {currentSession.sourceFileName}
+                      {!isCurrentSessionOwner ? ' · Compartido contigo (solo lectura)' : ''}
                     </p>
                     <h2 className="text-lg sm:text-xl font-semibold text-slate-900">
                       {currentSession.title}
@@ -645,35 +741,51 @@ export default function App() {
                     <p className="text-sm text-slate-600">{currentSession.focusSummary}</p>
                   </div>
 
-                  <div className="shrink-0">
-                    {confirmDeleteId === currentSession.id ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteCloudSession(currentSession.id)}
-                          className="px-2.5 py-1 text-xs font-medium rounded-md bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
-                        >
-                          Confirmar eliminar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                      </div>
-                    ) : (
+                  {isCurrentSessionOwner && (
+                    <div className="shrink-0 flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setConfirmDeleteId(currentSession.id)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 text-slate-600 hover:text-rose-700 hover:border-rose-200 cursor-pointer"
+                        onClick={() => setIsShareModalOpen(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>Eliminar</span>
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>
+                          Compartir
+                          {currentSession.sharedWithEmails.length > 0
+                            ? ` (${currentSession.sharedWithEmails.length})`
+                            : ''}
+                        </span>
                       </button>
-                    )}
-                  </div>
+
+                      {confirmDeleteId === currentSession.id ? (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteCloudSession(currentSession.id)}
+                            className="px-2.5 py-1 text-xs font-medium rounded-md bg-rose-600 text-white hover:bg-rose-700 cursor-pointer"
+                          >
+                            Confirmar eliminar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(currentSession.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 text-slate-600 hover:text-rose-700 hover:border-rose-200 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Eliminar</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {audioUrls[currentSession.id] ? (
@@ -894,7 +1006,7 @@ export default function App() {
                       Síntesis de mejoras: Aplicación, Presentación y Landing
                     </h2>
                     <p className="text-sm text-slate-600 mt-0.5">
-                      Acciones acumuladas de todas tus sesiones guardadas en Firebase.
+                      Acciones acumuladas de tus sesiones y las compartidas contigo.
                     </p>
                   </div>
 
@@ -1057,6 +1169,14 @@ export default function App() {
           onSignIn={handleSignIn}
           onClose={() => setIsNewModalOpen(false)}
           onSessionsCreated={handleSessionsCreated}
+        />
+      )}
+
+      {isShareModalOpen && ownedSessions.length > 0 && (
+        <ShareWorkspaceModal
+          ownedSessions={ownedSessions}
+          onClose={() => setIsShareModalOpen(false)}
+          onUpdatedSessions={handleUpdatedSharing}
         />
       )}
     </div>

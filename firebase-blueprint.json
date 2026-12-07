@@ -28,12 +28,16 @@
     },
     "MeetingSession": {
       "title": "MeetingSession",
-      "description": "Sesión procesada de audio o notas de reunión con transcripción estructurada, mejoras y bloques estratégicos.",
+      "description": "Sesión procesada de audio o notas de reunión con transcripción estructurada, mejoras, bloques estratégicos y accesos compartidos.",
       "type": "object",
       "properties": {
         "ownerId": {
           "type": "string",
           "description": "UID de Firebase Auth del propietario."
+        },
+        "sharedWithEmails": {
+          "type": "array",
+          "description": "Lista acotada (máximo 10) de correos verificados con acceso de lectura."
         },
         "title": {
           "type": "string",
@@ -90,6 +94,7 @@
       },
       "required": [
         "ownerId",
+        "sharedWithEmails",
         "title",
         "subtitle",
         "sourceType",
@@ -111,7 +116,7 @@
     },
     "/sessions/{sessionId}": {
       "schema": { "$ref": "#/entities/MeetingSession" },
-      "description": "Sesiones de audio o notas procesadas y guardadas por el usuario."
+      "description": "Sesiones de audio o notas procesadas y guardadas por el usuario o compartidas por correo."
     }
   }
 }

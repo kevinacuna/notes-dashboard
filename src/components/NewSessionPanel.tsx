@@ -189,6 +189,7 @@ export function NewSessionPanel({
     return {
       id: sessionId,
       ownerId,
+      sharedWithEmails: [],
       title: finalTitle,
       subtitle: apiResult.structured.subtitle,
       sourceType,

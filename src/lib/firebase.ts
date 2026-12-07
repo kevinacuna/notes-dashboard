@@ -19,6 +19,7 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
   where,
   type Timestamp,
 } from 'firebase/firestore';
@@ -113,6 +114,7 @@ export async function signOutUser(): Promise<void> {
 export interface CloudSession {
   id: string;
   ownerId: string;
+  sharedWithEmails: string[];
   title: string;
   subtitle: string;
   sourceType: 'audio' | 'notes';
@@ -173,34 +175,62 @@ export async function saveUserCompletedIds(uid: string, completedIds: string[]):
   }
 }
 
-export async function loadUserSessions(uid: string): Promise<CloudSession[]> {
+function mapDocToSession(id: string, data: Record<string, unknown>, fallbackOwner: string): CloudSession {
+  const ts = data.createdAt as Timestamp | undefined;
+  return {
+    id,
+    ownerId: String(data.ownerId ?? fallbackOwner),
+    sharedWithEmails: Array.isArray(data.sharedWithEmails)
+      ? data.sharedWithEmails.filter((e): e is string => typeof e === 'string')
+      : [],
+    title: String(data.title ?? 'Sesión guardada'),
+    subtitle: String(data.subtitle ?? ''),
+    sourceType: data.sourceType === 'notes' ? 'notes' : 'audio',
+    sourceFileName: String(data.sourceFileName ?? ''),
+    focusSummary: String(data.focusSummary ?? ''),
+    rawTranscript: String(data.rawTranscript ?? ''),
+    segments: Array.isArray(data.segments) ? (data.segments as TranscriptSegment[]) : [],
+    improvements: Array.isArray(data.improvements)
+      ? (data.improvements as ImprovementItem[])
+      : [],
+    playbookBlocks: Array.isArray(data.playbookBlocks)
+      ? (data.playbookBlocks as PlaybookBlock[])
+      : [],
+    createdAtMs: ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now(),
+  };
+}
+
+export async function loadUserSessions(
+  uid: string,
+  userEmail?: string | null,
+): Promise<CloudSession[]> {
   const path = 'sessions';
   try {
-    const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
-    const snapshot = await getDocs(q);
-    const items: CloudSession[] = snapshot.docs.map((d) => {
-      const data = d.data();
-      const ts = data.createdAt as Timestamp | undefined;
-      return {
-        id: d.id,
-        ownerId: String(data.ownerId ?? uid),
-        title: String(data.title ?? 'Sesión guardada'),
-        subtitle: String(data.subtitle ?? ''),
-        sourceType: data.sourceType === 'notes' ? 'notes' : 'audio',
-        sourceFileName: String(data.sourceFileName ?? ''),
-        focusSummary: String(data.focusSummary ?? ''),
-        rawTranscript: String(data.rawTranscript ?? ''),
-        segments: Array.isArray(data.segments) ? (data.segments as TranscriptSegment[]) : [],
-        improvements: Array.isArray(data.improvements)
-          ? (data.improvements as ImprovementItem[])
-          : [],
-        playbookBlocks: Array.isArray(data.playbookBlocks)
-          ? (data.playbookBlocks as PlaybookBlock[])
-          : [],
-        createdAtMs: ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now(),
-      };
-    });
-    return items.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    const ownedQuery = query(collection(db, path), where('ownerId', '==', uid), limit(50));
+    const queries = [getDocs(ownedQuery)];
+
+    const normalizedEmail = userEmail?.trim().toLowerCase();
+    if (normalizedEmail) {
+      const sharedQuery = query(
+        collection(db, path),
+        where('sharedWithEmails', 'array-contains', normalizedEmail),
+        limit(50),
+      );
+      queries.push(getDocs(sharedQuery));
+    }
+
+    const snapshots = await Promise.all(queries);
+    const byId = new Map<string, CloudSession>();
+
+    for (const snap of snapshots) {
+      for (const d of snap.docs) {
+        if (!byId.has(d.id)) {
+          byId.set(d.id, mapDocToSession(d.id, d.data() as Record<string, unknown>, uid));
+        }
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => a.createdAtMs - b.createdAtMs);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -209,6 +239,7 @@ export async function loadUserSessions(uid: string): Promise<CloudSession[]> {
 export interface CreateSessionInput {
   sessionId: string;
   ownerId: string;
+  sharedWithEmails?: string[];
   title: string;
   subtitle: string;
   sourceType: 'audio' | 'notes';
@@ -218,6 +249,18 @@ export interface CreateSessionInput {
   segments: TranscriptSegment[];
   improvements: ImprovementItem[];
   playbookBlocks: PlaybookBlock[];
+}
+
+export function normalizeEmailList(emails: string[]): string[] {
+  const seen = new Set<string>();
+  for (const raw of emails) {
+    const clean = raw.trim().toLowerCase();
+    if (clean.length >= 3 && clean.length <= 120 && clean.includes('@')) {
+      seen.add(clean);
+    }
+    if (seen.size >= 10) break;
+  }
+  return Array.from(seen);
 }
 
 export async function createCloudSession(input: CreateSessionInput): Promise<void> {
@@ -267,6 +310,7 @@ export async function createCloudSession(input: CreateSessionInput): Promise<voi
   try {
     await setDoc(doc(db, 'sessions', input.sessionId), {
       ownerId: input.ownerId,
+      sharedWithEmails: normalizeEmailList(input.sharedWithEmails ?? []),
       title: input.title.trim().slice(0, 160) || 'Nueva sesión',
       subtitle: input.subtitle.trim().slice(0, 240),
       sourceType: input.sourceType,
@@ -281,6 +325,23 @@ export async function createCloudSession(input: CreateSessionInput): Promise<voi
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateSessionSharing(
+  sessionId: string,
+  emails: string[],
+): Promise<string[]> {
+  const path = `sessions/${sessionId}`;
+  const cleanEmails = normalizeEmailList(emails);
+  try {
+    await updateDoc(doc(db, 'sessions', sessionId), {
+      sharedWithEmails: cleanEmails,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanEmails;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

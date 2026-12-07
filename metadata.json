@@ -1,6 +1,6 @@
 {
   "name": "Cinco Tabs — Transcripción y Plan de Mejoras",
   "description": "Transcripción completa de la reunión con cliente sobre mejoras de la aplicación, presentación comercial, landing page y estrategia de ventas.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
