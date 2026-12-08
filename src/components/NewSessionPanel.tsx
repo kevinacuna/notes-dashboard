@@ -226,6 +226,27 @@ export function NewSessionPanel({
     setIsProcessing(true);
     const createdList: CloudSession[] = [];
 
+    const parseApiResponse = async (res: Response): Promise<ProcessApiResponse> => {
+      const rawBody = await res.text();
+      let parsed: (ProcessApiResponse & { error?: string }) | null = null;
+      try {
+        parsed = JSON.parse(rawBody) as ProcessApiResponse & { error?: string };
+      } catch {
+        const trimmed = rawBody.trim().toLowerCase();
+        if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+          throw new Error(
+            'El servidor devolvió una página HTML en lugar de JSON. Si estás usando la URL publicada anterior, vuelve a publicar la app; si el archivo es muy grande, prueba con un audio menor a 20 MB.',
+          );
+        }
+        throw new Error(`Respuesta inesperada del servidor (HTTP ${res.status}).`);
+      }
+
+      if (!res.ok) {
+        throw new Error(parsed?.error || `Error del servidor (HTTP ${res.status}).`);
+      }
+      return parsed;
+    };
+
     try {
       if (mode === 'audio') {
         for (let i = 0; i < selectedFiles.length; i += 1) {
@@ -248,10 +269,7 @@ export function NewSessionPanel({
             body: formData,
           });
 
-          const data = (await res.json()) as ProcessApiResponse & { error?: string };
-          if (!res.ok) {
-            throw new Error(data.error || `No se pudo procesar ${file.name}.`);
-          }
+          const data = await parseApiResponse(res);
 
           setStatusLabel(`${prefix}Guardando en Firebase Firestore...`);
           const sessionId = `session-${Date.now()}-${i + 1}`;
@@ -295,10 +313,7 @@ export function NewSessionPanel({
           }),
         });
 
-        const data = (await res.json()) as ProcessApiResponse & { error?: string };
-        if (!res.ok) {
-          throw new Error(data.error || 'No se pudieron procesar las notas.');
-        }
+        const data = await parseApiResponse(res);
 
         setStatusLabel('Guardando en Firebase Firestore...');
         const sessionId = `session-${Date.now()}`;
@@ -512,7 +527,7 @@ export function NewSessionPanel({
                   </ul>
                 ) : (
                   <p className="text-xs text-slate-500">
-                    Formatos admitidos: .m4a, .mp3, .wav, .ogg o .webm (máximo 25 MB por archivo).
+                    Formatos admitidos: .m4a, .mp3, .wav, .ogg o .webm (máximo 50 MB por archivo).
                   </p>
                 )}
               </div>

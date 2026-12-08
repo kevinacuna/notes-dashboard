@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,29 +9,52 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_AUDIO_BYTES = 50 * 1024 * 1024; // 50 MB
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '2mb' }));
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_AUDIO_BYTES },
 });
 
-function getGeminiClient(): GoogleGenAI {
+function getGeminiClient(apiVersion?: string): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error('Falta configurar GEMINI_API_KEY en los secretos de AI Studio.');
   }
   return new GoogleGenAI({
     apiKey,
+    ...(apiVersion ? { apiVersion } : {}),
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build',
       },
     },
   });
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient =
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('429') ||
+        msg.includes('RESOURCE_EXHAUSTED');
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1200 * attempt));
+    }
+  }
+  throw lastError;
 }
 
 function normalizeAudioMimeType(mimeType: string, originalName: string): string {
@@ -90,7 +113,7 @@ async function structureTranscriptWithGemini(
   notesContext?: string,
 ): Promise<StructuredSessionResponse> {
   const prompt = [
-    'Eres un analista de producto, ventas y UX. Analiza fielmente el siguiente contenido en español (transcripción de reunión con cliente o notas) y estructúralo con gran nivel de detalle.',
+    'Eres un analista de producto, ventas y UX. Analiza fielmente el siguiente contenido en español (transcripción de reunión con cliente o notas) y organízalo con gran nivel de detalle.',
     preferredTitle ? `Título sugerido por el usuario: "${preferredTitle}".` : '',
     notesContext ? `Contexto adicional proporcionado por el usuario: "${notesContext}".` : '',
     'Reglas obligatorias:',
@@ -110,91 +133,111 @@ async function structureTranscriptWithGemini(
     .filter(Boolean)
     .join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: prompt,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          title: {
-            type: Type.STRING,
-            description: 'Título claro y descriptivo de la sesión.',
-          },
-          subtitle: {
-            type: Type.STRING,
-            description: 'Subtítulo breve con los ejes principales.',
-          },
-          focusSummary: {
-            type: Type.STRING,
-            description: 'Resumen ejecutivo de 1 a 3 frases.',
-          },
-          segments: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                topic: { type: Type.STRING, description: 'Tema numerado del bloque.' },
-                speaker: { type: Type.STRING, description: 'Rol o nombre del interviniente.' },
-                text: { type: Type.STRING, description: 'Desarrollo completo y fiel del bloque.' },
-                quote: { type: Type.STRING, description: 'Cita literal textual relevante, si aplica.' },
-              },
-              required: ['topic', 'speaker', 'text'],
+  const requestConfig = {
+    responseMimeType: 'application/json',
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Título claro y descriptivo de la sesión.',
+        },
+        subtitle: {
+          type: Type.STRING,
+          description: 'Subtítulo breve con los ejes principales.',
+        },
+        focusSummary: {
+          type: Type.STRING,
+          description: 'Resumen ejecutivo de 1 a 3 frases.',
+        },
+        segments: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              topic: { type: Type.STRING, description: 'Tema numerado del bloque.' },
+              speaker: { type: Type.STRING, description: 'Rol o nombre del interviniente.' },
+              text: { type: Type.STRING, description: 'Desarrollo completo y fiel del bloque.' },
+              quote: { type: Type.STRING, description: 'Cita literal textual relevante, si aplica.' },
             },
-          },
-          improvements: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                category: {
-                  type: Type.STRING,
-                  enum: ['app', 'presentation', 'landing'],
-                  description: 'Área de la mejora.',
-                },
-                title: { type: Type.STRING, description: 'Título concreto de la acción.' },
-                situation: { type: Type.STRING, description: 'Situación o problema detectado.' },
-                action: { type: Type.STRING, description: 'Cambio o acción propuesta.' },
-                impact: { type: Type.STRING, description: 'Impacto o resultado esperado.' },
-              },
-              required: ['category', 'title', 'situation', 'action', 'impact'],
-            },
-          },
-          playbookBlocks: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING, description: 'Título de la tarjeta de estrategia o criterio.' },
-                subtitle: { type: Type.STRING, description: 'Descripción breve del bloque.' },
-                points: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      label: { type: Type.STRING, description: 'Nombre o paso del punto.' },
-                      detail: { type: Type.STRING, description: 'Explicación concreta.' },
-                    },
-                    required: ['label', 'detail'],
-                  },
-                },
-              },
-              required: ['title', 'subtitle', 'points'],
-            },
+            required: ['topic', 'speaker', 'text'],
           },
         },
-        required: [
-          'title',
-          'subtitle',
-          'focusSummary',
-          'segments',
-          'improvements',
-          'playbookBlocks',
-        ],
+        improvements: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              category: {
+                type: Type.STRING,
+                enum: ['app', 'presentation', 'landing'],
+                description: 'Área de la mejora.',
+              },
+              title: { type: Type.STRING, description: 'Título concreto de la acción.' },
+              situation: { type: Type.STRING, description: 'Situación o problema detectado.' },
+              action: { type: Type.STRING, description: 'Cambio o acción propuesta.' },
+              impact: { type: Type.STRING, description: 'Impacto o resultado esperado.' },
+            },
+            required: ['category', 'title', 'situation', 'action', 'impact'],
+          },
+        },
+        playbookBlocks: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING, description: 'Título de la tarjeta de estrategia o criterio.' },
+              subtitle: { type: Type.STRING, description: 'Descripción breve del bloque.' },
+              points: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING, description: 'Nombre o paso del punto.' },
+                    detail: { type: Type.STRING, description: 'Explicación concreta.' },
+                  },
+                  required: ['label', 'detail'],
+                },
+              },
+            },
+            required: ['title', 'subtitle', 'points'],
+          },
+        },
       },
+      required: [
+        'title',
+        'subtitle',
+        'focusSummary',
+        'segments',
+        'improvements',
+        'playbookBlocks',
+      ],
     },
-  });
+  };
+
+  let response;
+  try {
+    response = await withRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: requestConfig,
+      }),
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('503') || msg.includes('UNAVAILABLE')) {
+      response = await withRetry(() =>
+        ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite',
+          contents: prompt,
+          config: requestConfig,
+        }),
+      );
+    } else {
+      throw err;
+    }
+  }
 
   const rawJson = (response.text ?? '{}').trim();
   const parsed = JSON.parse(rawJson) as StructuredSessionResponse;
@@ -210,6 +253,10 @@ async function structureTranscriptWithGemini(
   };
 }
 
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true });
+});
+
 app.post('/api/process-audio', upload.single('audio'), async (req, res) => {
   try {
     const file = req.file;
@@ -219,25 +266,28 @@ app.post('/api/process-audio', upload.single('audio'), async (req, res) => {
     }
 
     const ai = getGeminiClient();
+    const transcribeAi = getGeminiClient('v1beta');
     const mimeType = normalizeAudioMimeType(file.mimetype, file.originalname);
     const base64Audio = file.buffer.toString('base64');
 
-    const transcriptionResponse = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType,
-              data: base64Audio,
+    const transcriptionResponse = await withRetry(() =>
+      transcribeAi.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType,
+                data: base64Audio,
+              },
             },
-          },
-          {
-            text: 'Transcribe íntegramente este audio en español de principio a fin sin omitir detalles ni ejemplos. Cuando participen varias personas, distingue claramente cada intervención por hablante.',
-          },
-        ],
-      },
-    });
+            {
+              text: 'Transcribe íntegramente este audio en español de principio a fin sin omitir detalles ni ejemplos. Cuando participen varias personas, distingue claramente cada intervención por hablante.',
+            },
+          ],
+        },
+      }),
+    );
 
     const rawTranscript = (transcriptionResponse.text ?? '').trim();
     if (!rawTranscript) {
@@ -288,6 +338,27 @@ app.post('/api/process-notes', async (req, res) => {
       err instanceof Error ? err.message : 'Error inesperado procesando las notas.';
     res.status(500).json({ error: message });
   }
+});
+
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'Ruta de API no encontrada.' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (!req.path.startsWith('/api/')) {
+    next(err);
+    return;
+  }
+  if (err instanceof multer.MulterError) {
+    const msg =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'El archivo de audio supera el tamaño máximo permitido (50 MB).'
+        : `Error al recibir el archivo de audio: ${err.message}`;
+    res.status(400).json({ error: msg });
+    return;
+  }
+  const message = err instanceof Error ? err.message : 'Error interno del servidor.';
+  res.status(500).json({ error: message });
 });
 
 async function startServer() {
